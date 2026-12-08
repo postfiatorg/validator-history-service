@@ -31,4 +31,31 @@ describe('networks endpoint', () => {
 
     expect(res.send).toHaveBeenCalledWith(expectedResult)
   })
+
+  test('makes the networks table match the configuration when the database is initialized', async () => {
+    await query('networks').insert({
+      id: '1',
+      entry: 'unconfigured.example.com',
+      port: 443,
+      unls: '',
+    })
+    await query('networks')
+      .where({ entry: networks[0].entry })
+      .update({ id: 'stale', port: 1 })
+
+    await initializeDatabase()
+
+    const rows = (await query('networks').select(
+      'id',
+      'entry',
+      'port',
+    )) as Array<{
+      id: string
+      entry: string
+      port: number
+    }>
+    expect(rows).toEqual(
+      networks.map(({ id, entry, port }) => ({ id, entry, port })),
+    )
+  })
 })

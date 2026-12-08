@@ -12,7 +12,7 @@ const log = logger({ name: 'crawler-start' })
 const LOCATE_INTERVAL = 24 * 60 * 60 * 1000
 const CRAWL_INTERVAL = 2 * 60 * 1000
 
-async function crawl(): Promise<void> {
+async function crawlNetworks(): Promise<void> {
   const crawlers: Crawler[] = []
   const startCrawl = moment.utc()
   const promises = []
@@ -32,14 +32,30 @@ async function crawl(): Promise<void> {
   log.info(`Crawl took ${duration} seconds, ${peers} peers discovered`)
 }
 
-async function start(): Promise<void> {
-  await initializeDatabase()
-  await crawl()
-  void locate()
+let runningCrawl: Promise<void> | undefined
+
+// A failed crawl is logged and retried on the next interval; letting it reject
+// would end the process. A crawl that is still running when the next interval
+// fires is left to finish, so slow nodes cannot make crawls pile up.
+async function crawl(): Promise<void> {
+  if (runningCrawl !== undefined) {
+    log.warn('Previous crawl is still running, skipping this interval')
+    return
+  }
+
+  runningCrawl = crawlNetworks()
+    .catch((err: unknown) => log.error('Crawl failed', err))
+    .finally(() => {
+      runningCrawl = undefined
+    })
+
+  await runningCrawl
 }
 
+// The timers are set before the first crawl, so a first crawl that never
+// finishes cannot leave the process running without them.
 async function main(): Promise<void> {
-  await start()
+  await initializeDatabase()
 
   setInterval(() => {
     void crawl()
@@ -48,6 +64,14 @@ async function main(): Promise<void> {
   setInterval(() => {
     void locate()
   }, LOCATE_INTERVAL)
+
+  await crawl()
+  void locate()
 }
 
-main().catch((err: Error) => log.error(`${err.message}`))
+// Without a database the crawler cannot work. Rethrowing ends the process, so
+// the container restart policy retries instead of an idle process staying up.
+main().catch((err: Error) => {
+  log.error(`${err.message}`)
+  throw err
+})

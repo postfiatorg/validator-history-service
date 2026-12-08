@@ -57,7 +57,14 @@ function getAxiosInstance(): AxiosInstance {
   return fetch
 }
 
+// Idle timeout: the request is aborted when the socket stays silent this long.
 const TIMEOUT = 6000
+// Total time allowed for one request. The idle timeout alone never ends a
+// response that keeps arriving a few bytes at a time.
+const REQUEST_DEADLINE = 15000
+// A /crawl response lists a node's peers and stays far below this size; a
+// larger body is not a peer list worth reading.
+const MAX_RESPONSE_BYTES = 1024 * 1024
 
 /**
  * Crawl endpoint at host:port/crawl.
@@ -70,8 +77,19 @@ async function crawlNode(
   host: string,
   port: number,
 ): Promise<Crawl | undefined> {
+  const deadline = axios.CancelToken.source()
+  const deadlineTimer = setTimeout(() => {
+    deadline.cancel(`crawl of ${host}:${port} exceeded ${REQUEST_DEADLINE}ms`)
+  }, REQUEST_DEADLINE)
+
   return getAxiosInstance()
-    .get(`https://${host}:${port}/crawl`, { timeout: TIMEOUT })
+    .get(`https://${host}:${port}/crawl`, {
+      timeout: TIMEOUT,
+      maxContentLength: MAX_RESPONSE_BYTES,
+      // A redirect would send the crawler to a host the crawled node chose.
+      maxRedirects: 0,
+      cancelToken: deadline.token,
+    })
     .then(async (response) => {
       const active_nodes = response.data?.overlay?.active
       const {
@@ -140,6 +158,7 @@ async function crawlNode(
       }
       return undefined
     })
+    .finally(() => clearTimeout(deadlineTimer))
 }
 
 export default crawlNode

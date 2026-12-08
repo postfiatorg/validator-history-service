@@ -60,6 +60,7 @@ services:
       MAINNET_P2P_ENTRY: rpc.testnet.postfiat.org
       RIPPLED_RPC_ADMIN: ${TESTNET_RPC_HOST}:5005
       NETWORK_ID: test
+      TRUSTED_WS_URLS: wss://ws-archive.testnet.postfiat.org,wss://96.30.199.55:6005,wss://144.202.24.188:6005,wss://45.32.222.206:6005
       AMENDMENT_MAJORITY_TIME: 259200000
       AMENDMENT_MAJORITY_THRESHOLD: 0.67
     depends_on:

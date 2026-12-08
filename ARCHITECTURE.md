@@ -4,8 +4,8 @@
 
 There are 3 folders in `src`, corresponding to the 3 processes that the VHS runs:
 * `api` manages the VHS API endpoints.
-* `connection-manager` manages the connections to rippled, and listens to validation and manifest streams.
-* `crawler` finds validators and overlay nodes.
+* `connection-manager` manages the connections to rippled, and listens to validation and manifest streams. It connects only to the network entry node and the operator-run nodes in `TRUSTED_WS_URLS`.
+* `crawler` finds validators and overlay nodes, starting from the configured entry node.
 
 ## API Endpoints
 
