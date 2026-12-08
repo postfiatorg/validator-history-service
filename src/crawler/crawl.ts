@@ -4,7 +4,7 @@ import { decodeNodePublic, encodeNodePublic } from 'ripple-address-codec'
 import { query, saveNode } from '../shared/database'
 import { Network } from '../shared/database/networks'
 import { Crawl, Node } from '../shared/types'
-import { getIPv4Address, isPublicIpAddress } from '../shared/utils'
+import { getIPv4Address, isPublicIPv4Address } from '../shared/utils'
 import logger from '../shared/utils/logger'
 
 import crawlNode from './network'
@@ -16,9 +16,13 @@ const BASE58_MAX_LENGTH = 50
 
 const LEDGER_RANGE = 100000
 
-// Far above the size of any PostFiat network, so a node that reports an
-// endless peer list cannot make one crawl contact an unbounded number of hosts.
-const MAX_NODES_PER_CRAWL = 2000
+// A PostFiat node has far fewer peers than this. A response that lists more is
+// not a real peer list and is ignored.
+const MAX_PEERS_PER_NODE = 500
+
+// Far above the size of any PostFiat network, so reported peers cannot make
+// one crawl contact an unbounded number of hosts.
+const MAX_ENDPOINTS_PER_CRAWL = 2000
 
 /**
  *
@@ -26,6 +30,8 @@ const MAX_NODES_PER_CRAWL = 2000
 class Crawler {
   public readonly publicKeysSeen: Set<string>
   public readonly start: Moment
+
+  private readonly endpointsCrawled: Set<string>
 
   private readonly connections: Map<
     string,
@@ -38,6 +44,7 @@ class Crawler {
   public constructor() {
     this.start = moment.utc()
     this.publicKeysSeen = new Set()
+    this.endpointsCrawled = new Set()
     this.connections = new Map()
   }
 
@@ -66,7 +73,8 @@ class Crawler {
   /**
    * Checks a peer taken from another node's /crawl response. That response is
    * unverified, so a peer is only used when its key is a node public key and
-   * its address, if it has one, is a public IP address.
+   * its address, if it has one, is a public IPv4 address. Only the fields the
+   * crawler stores are kept; anything else the node reported is dropped.
    *
    * @param peer - The peer as reported by the crawled node.
    * @returns The peer with its public key in base58 form, or undefined if it must be ignored.
@@ -76,16 +84,25 @@ class Crawler {
     if (publicKey === undefined) {
       return undefined
     }
-    if (peer.ip == null) {
-      return { ...peer, public_key: publicKey }
-    }
     if (
-      typeof peer.ip !== 'string' ||
-      !isPublicIpAddress(getIPv4Address(peer.ip))
+      peer.ip != null &&
+      (typeof peer.ip !== 'string' ||
+        !isPublicIPv4Address(getIPv4Address(peer.ip)))
     ) {
       return undefined
     }
-    return { ...peer, public_key: publicKey }
+
+    const { complete_ledgers, ip, port, type, uptime, version } = peer
+    const storedFields = { complete_ledgers, ip, port, type, uptime, version }
+
+    return {
+      ...Object.fromEntries(
+        Object.entries(storedFields).filter(
+          ([_field, value]) => value !== undefined,
+        ),
+      ),
+      public_key: publicKey,
+    } as Node
   }
 
   /**
@@ -222,31 +239,6 @@ class Crawler {
   }
 
   /**
-   * Decides whether a peer reported by a crawled node is processed in this crawl.
-   *
-   * @param thisNode - The crawled node that reported the peer.
-   * @param peer - The peer as reported by the crawled node.
-   * @returns The checked peer, or undefined if it must be skipped.
-   */
-  private acceptPeer(thisNode: Node, peer: Node): Node | undefined {
-    const node = Crawler.sanitizePeer(peer)
-
-    if (
-      node === undefined ||
-      !Crawler.ledgerInRange(thisNode.complete_ledgers, node.complete_ledgers)
-    ) {
-      return undefined
-    }
-
-    const isNewNode = !this.publicKeysSeen.has(node.public_key)
-    if (isNewNode && this.publicKeysSeen.size >= MAX_NODES_PER_CRAWL) {
-      return undefined
-    }
-
-    return node
-  }
-
-  /**
    * Crawls endpoint at host:port/crawl.
    *
    * @param host - Hostname or ip address of peer.
@@ -267,11 +259,15 @@ class Crawler {
       return
     }
 
-    const { this_node, active_nodes } = nodes
+    const { active_nodes } = nodes
+    const publicKey = Crawler.normalizePublicKey(nodes.this_node.public_key)
 
-    if (Crawler.normalizePublicKey(this_node.public_key) === undefined) {
+    if (publicKey === undefined || active_nodes.length > MAX_PEERS_PER_NODE) {
+      log.warn(`Ignoring the /crawl response of ${host}:${port}`)
       return
     }
+
+    const this_node = { ...nodes.this_node, public_key: publicKey }
 
     const entryNode = {
       ...this_node,
@@ -282,48 +278,98 @@ class Crawler {
     const promises: Array<Promise<void>> = [saveNode(entryNode, false)]
 
     for (const peer of active_nodes) {
-      const node = this.acceptPeer(this_node, peer)
-
-      if (node === undefined) {
-        continue
-      }
-
-      const peerOnWrongPort =
-        node.port !== undefined && Number(node.port) !== networkPort
-
-      this.updateConnections(
-        this_node.public_key,
-        node.public_key,
-        node.type === 'in',
-      )
-
-      if (this.publicKeysSeen.has(node.public_key)) {
-        continue
-      }
-
-      this.publicKeysSeen.add(node.public_key)
-
-      if (!peerOnWrongPort) {
-        const dbNode = {
-          ...node,
-          start: this.start.format(TIME_FORMAT),
-        }
-        promises.push(saveNode(dbNode, true))
-      }
-
-      if (node.ip == null || node.port === undefined || peerOnWrongPort) {
-        continue
-      }
-
-      const ip = getIPv4Address(node.ip)
-      promises.push(
-        this.crawlEndpoint(ip, node.port, unls, networkPort).catch(
-          (err: unknown) => log.error(`Crawl of peer ${ip} failed`, err),
-        ),
-      )
+      promises.push(...this.processPeer(this_node, peer, unls, networkPort))
     }
 
     await Promise.all(promises)
+  }
+
+  /**
+   * Records a peer reported by a crawled node and crawls it in turn.
+   *
+   * @param thisNode - The crawled node that reported the peer.
+   * @param peer - The peer as reported by the crawled node.
+   * @param unls - List of UNLs on the current network.
+   * @param networkPort - The expected port for this network (used to filter foreign peers).
+   * @returns The pending database write and crawl for the peer.
+   */
+  private processPeer(
+    thisNode: Node,
+    peer: Node,
+    unls: string[],
+    networkPort: number,
+  ): Array<Promise<void>> {
+    const node = Crawler.sanitizePeer(peer)
+
+    if (
+      node === undefined ||
+      !Crawler.ledgerInRange(thisNode.complete_ledgers, node.complete_ledgers)
+    ) {
+      return []
+    }
+
+    const peerOnWrongPort =
+      node.port !== undefined && Number(node.port) !== networkPort
+
+    this.updateConnections(
+      thisNode.public_key,
+      node.public_key,
+      node.type === 'in',
+    )
+
+    if (this.publicKeysSeen.has(node.public_key)) {
+      return []
+    }
+
+    this.publicKeysSeen.add(node.public_key)
+
+    if (peerOnWrongPort) {
+      return []
+    }
+
+    const dbNode = {
+      ...node,
+      start: this.start.format(TIME_FORMAT),
+    }
+    const promises: Array<Promise<void>> = [saveNode(dbNode, true)]
+
+    if (node.ip != null && node.port !== undefined) {
+      promises.push(this.crawlPeer(getIPv4Address(node.ip), unls, networkPort))
+    }
+
+    return promises
+  }
+
+  /**
+   * Crawls a reported peer, unless its endpoint was already crawled or the
+   * crawl has reached its endpoint limit.
+   *
+   * @param ip - The public IPv4 address of the peer.
+   * @param unls - List of UNLs on the current network.
+   * @param networkPort - The peer port of this network.
+   * @returns Void.
+   */
+  private async crawlPeer(
+    ip: string,
+    unls: string[],
+    networkPort: number,
+  ): Promise<void> {
+    const endpoint = `${ip}:${networkPort}`
+
+    if (
+      this.endpointsCrawled.has(endpoint) ||
+      this.endpointsCrawled.size >= MAX_ENDPOINTS_PER_CRAWL
+    ) {
+      return
+    }
+
+    this.endpointsCrawled.add(endpoint)
+
+    // One peer whose response cannot be processed must not stop the crawl of
+    // the others.
+    await this.crawlEndpoint(ip, networkPort, unls, networkPort).catch(
+      (err: unknown) => log.error(`Crawl of peer ${ip} failed`, err),
+    )
   }
 }
 

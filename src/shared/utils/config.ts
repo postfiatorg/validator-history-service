@@ -75,8 +75,16 @@ const trusted_ws_urls = (
   .map((url) => url.trim())
   .filter((url) => url !== '')
 
+function isWsUrl(url: string): boolean {
+  try {
+    return WS_PROTOCOLS.includes(new URL(url).protocol)
+  } catch {
+    return false
+  }
+}
+
 trusted_ws_urls.forEach((url) => {
-  if (!WS_PROTOCOLS.includes(new URL(url).protocol)) {
+  if (!isWsUrl(url)) {
     throw new Error(
       `${EnvironmentVariable.trusted_ws_urls} accepts only ws:// and wss:// URLs, got ${url}`,
     )

@@ -32,18 +32,25 @@ function nodePublicKey(fill: number): string {
   return encodeNodePublic(Buffer.alloc(NODE_PUBLIC_KEY_BYTES, fill))
 }
 
+function crawlResponse(
+  publicKey: string,
+  peers: unknown[],
+): Record<string, unknown> {
+  return {
+    overlay: { active: peers },
+    server: {
+      pubkey_node: publicKey,
+      complete_ledgers: '10-20',
+      uptime: 1,
+      build_version: '1.0.9',
+    },
+  }
+}
+
 function mockCrawlResponse(ip: string, peers: unknown[]): nock.Scope {
   return nock(`https://${ip}:${CRAWL_PORT}`)
     .get('/crawl')
-    .reply(200, {
-      overlay: { active: peers },
-      server: {
-        pubkey_node: ENTRY_PUBLIC_KEY,
-        complete_ledgers: '10-20',
-        uptime: 1,
-        build_version: '1.0.9',
-      },
-    })
+    .reply(200, crawlResponse(ENTRY_PUBLIC_KEY, peers))
 }
 
 function reportedPeer(
@@ -266,6 +273,112 @@ describe('Runs test crawl', () => {
       await flushDatabaseWrites()
 
       expect(await query('crawls').select(['public_key'])).toEqual([])
+    })
+
+    test('does not follow a redirect returned by a peer', async () => {
+      const redirectTarget = mockCrawlResponse('9.9.9.9', [])
+      nock(`https://8.8.8.8:${CRAWL_PORT}`)
+        .get('/crawl')
+        .reply(302, undefined, {
+          Location: `https://9.9.9.9:${CRAWL_PORT}/crawl`,
+        })
+      mockCrawlResponse(ENTRY_IP, [
+        reportedPeer({ public_key: nodePublicKey(1), ip: '8.8.8.8' }),
+      ])
+
+      await crawl(ENTRY_IP)
+
+      expect(redirectTarget.isDone()).toBe(false)
+    })
+
+    test('ignores a response that lists more peers than a node can have', async () => {
+      const tooManyPeers = Array.from({ length: 501 }, (_peer, index) =>
+        reportedPeer({ public_key: nodePublicKey(index + 1) }),
+      )
+      mockCrawlResponse(ENTRY_IP, tooManyPeers)
+
+      await crawl(ENTRY_IP)
+      await flushDatabaseWrites()
+
+      expect(await query('crawls').select(['public_key'])).toEqual([])
+    })
+
+    test('contacts an address once when several peers report it', async () => {
+      let requests = 0
+      nock(`https://8.8.8.8:${CRAWL_PORT}`)
+        .persist()
+        .get('/crawl')
+        .reply(200, () => {
+          requests += 1
+          return crawlResponse(nodePublicKey(1), [])
+        })
+      mockCrawlResponse(ENTRY_IP, [
+        reportedPeer({ public_key: nodePublicKey(1), ip: '8.8.8.8' }),
+        reportedPeer({ public_key: nodePublicKey(2), ip: '8.8.8.8' }),
+        reportedPeer({ public_key: nodePublicKey(3), ip: '::ffff:8.8.8.8' }),
+      ])
+
+      await crawl(ENTRY_IP)
+
+      expect(requests).toBe(1)
+    })
+
+    test('stores only the known fields of a reported peer', async () => {
+      const peerKey = nodePublicKey(1)
+      mockCrawlResponse(ENTRY_IP, [
+        reportedPeer({
+          public_key: peerKey,
+          server_state: 'full',
+          io_latency_ms: 7,
+          complete_shards: 'injected',
+          unknown_column: 'injected',
+        }),
+      ])
+
+      await crawl(ENTRY_IP)
+      await flushDatabaseWrites()
+
+      const rows = (await query('crawls')
+        .select(['server_state', 'io_latency_ms', 'complete_shards', 'uptime'])
+        .where({ public_key: peerKey })) as Array<Record<string, unknown>>
+      expect(rows).toEqual([
+        {
+          server_state: null,
+          io_latency_ms: null,
+          complete_shards: null,
+          uptime: 1,
+        },
+      ])
+    })
+
+    test('keeps crawling the other peers when one peer response cannot be processed', async () => {
+      const brokenPeerKey = nodePublicKey(1)
+      const healthyPeerKey = nodePublicKey(2)
+      const MAX_LEDGERS_LENGTH = 255
+      nock(`https://8.8.8.8:${CRAWL_PORT}`)
+        .get('/crawl')
+        .reply(200, {
+          overlay: { active: [] },
+          server: {
+            pubkey_node: brokenPeerKey,
+            complete_ledgers: Array.from({ length: MAX_LEDGERS_LENGTH + 1 }),
+          },
+        })
+      nock(`https://9.9.9.9:${CRAWL_PORT}`)
+        .get('/crawl')
+        .reply(200, crawlResponse(healthyPeerKey, []))
+      mockCrawlResponse(ENTRY_IP, [
+        reportedPeer({ public_key: brokenPeerKey, ip: '8.8.8.8' }),
+        reportedPeer({ public_key: healthyPeerKey, ip: '9.9.9.9' }),
+      ])
+
+      await crawl(ENTRY_IP)
+      await flushDatabaseWrites()
+
+      const rows = (await query('crawls')
+        .select(['networks'])
+        .where({ public_key: healthyPeerKey })) as Array<{ networks: string }>
+      expect(rows).toEqual([{ networks: 'main' }])
     })
 
     test('does not reject when a crawl fails', async () => {

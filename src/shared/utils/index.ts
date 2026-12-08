@@ -31,19 +31,10 @@ const NON_PUBLIC_IPV4_SUBNETS: Array<[string, number]> = [
   ['203.0.113.0', 24],
   ['224.0.0.0', 3],
 ]
-const NON_PUBLIC_IPV6_SUBNETS: Array<[string, number]> = [
-  ['::', 127],
-  ['fc00::', 7],
-  ['fe80::', 10],
-  ['ff00::', 8],
-]
 
-const nonPublicAddresses = new BlockList()
+const nonPublicIPv4Addresses = new BlockList()
 NON_PUBLIC_IPV4_SUBNETS.forEach(([subnet, prefix]) =>
-  nonPublicAddresses.addSubnet(subnet, prefix, 'ipv4'),
-)
-NON_PUBLIC_IPV6_SUBNETS.forEach(([subnet, prefix]) =>
-  nonPublicAddresses.addSubnet(subnet, prefix, 'ipv6'),
+  nonPublicIPv4Addresses.addSubnet(subnet, prefix, 'ipv4'),
 )
 
 /**
@@ -57,20 +48,18 @@ export function getIPv4Address(ip: string): string {
 }
 
 /**
- * Checks that a value is a literal IP address on the public internet. A
- * hostname is rejected, because what it resolves to is not known here.
+ * Checks that a value is a literal IPv4 address on the public internet. A
+ * hostname is rejected, because what it resolves to is not known here. IPv6 is
+ * rejected, because PostFiat nodes are reached over IPv4 and the crawl URL is
+ * built for an IPv4 host.
  *
  * @param address - The value to check.
- * @returns Whether the value is a public IPv4 or IPv6 address.
+ * @returns Whether the value is a public IPv4 address.
  */
-export function isPublicIpAddress(address: string): boolean {
-  const family = isIP(address)
-  if (family === 0) {
-    return false
-  }
-  return !nonPublicAddresses.check(
-    address,
-    family === IPV4_FAMILY ? 'ipv4' : 'ipv6',
+export function isPublicIPv4Address(address: string): boolean {
+  return (
+    isIP(address) === IPV4_FAMILY &&
+    !nonPublicIPv4Addresses.check(address, 'ipv4')
   )
 }
 
