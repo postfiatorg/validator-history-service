@@ -1,3 +1,5 @@
+import { BlockList, isIP } from 'net'
+
 import axios, { AxiosRequestConfig } from 'axios'
 import { unixTimeToRippleTime } from 'xrpl'
 import { normalizeManifest } from 'xrpl-validator-domains'
@@ -10,6 +12,39 @@ import logger from './logger'
 
 const log = logger({ name: 'utils' })
 const IPV6_PREFIX = /^::ffff:/u
+const IPV4_FAMILY = 4
+
+// Loopback, private, link-local, shared, documentation, multicast and reserved
+// ranges: addresses a node on the public network can never be reached on.
+const NON_PUBLIC_IPV4_SUBNETS: Array<[string, number]> = [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.0.2.0', 24],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['198.51.100.0', 24],
+  ['203.0.113.0', 24],
+  ['224.0.0.0', 3],
+]
+const NON_PUBLIC_IPV6_SUBNETS: Array<[string, number]> = [
+  ['::', 127],
+  ['fc00::', 7],
+  ['fe80::', 10],
+  ['ff00::', 8],
+]
+
+const nonPublicAddresses = new BlockList()
+NON_PUBLIC_IPV4_SUBNETS.forEach(([subnet, prefix]) =>
+  nonPublicAddresses.addSubnet(subnet, prefix, 'ipv4'),
+)
+NON_PUBLIC_IPV6_SUBNETS.forEach(([subnet, prefix]) =>
+  nonPublicAddresses.addSubnet(subnet, prefix, 'ipv6'),
+)
 
 /**
  * Converts an IPv6-mapped IPv4 address to a standard IPv4 address.
@@ -19,6 +54,24 @@ const IPV6_PREFIX = /^::ffff:/u
  */
 export function getIPv4Address(ip: string): string {
   return ip.replace(IPV6_PREFIX, '')
+}
+
+/**
+ * Checks that a value is a literal IP address on the public internet. A
+ * hostname is rejected, because what it resolves to is not known here.
+ *
+ * @param address - The value to check.
+ * @returns Whether the value is a public IPv4 or IPv6 address.
+ */
+export function isPublicIpAddress(address: string): boolean {
+  const family = isIP(address)
+  if (family === 0) {
+    return false
+  }
+  return !nonPublicAddresses.check(
+    address,
+    family === IPV4_FAMILY ? 'ipv4' : 'ipv6',
+  )
 }
 
 /**

@@ -2,13 +2,11 @@ import {
   query,
   initializeDatabase,
   tearDown,
-  getNodes,
   destroy,
 } from '../../src/shared/database'
 import {
   getTotalConnectedNodes,
   isNodeConnectedByIp,
-  isNodeConnectedByPublicKey,
   isNodeConnectedByWsUrl,
   saveConnectionHealth,
   updateConnectionHealthStatus,
@@ -69,89 +67,6 @@ describe.skip('connection_health tests', () => {
     await flushPromises()
     expect(updatedResult[0].connected).toBe(updatedData.connected)
     expect(updatedResult.length).toBe(1)
-  })
-
-  test('crawls and empty connection_health left join test', async () => {
-    const crawlsData: Node[] = data.crawls_only as Node[]
-
-    crawlsData.forEach(async (row) => {
-      await query('crawls').insert({
-        ...row,
-        networks: 'main',
-        start: new Date(Date.now() - 5 * 60 * 1000),
-      })
-    })
-
-    await flushPromises()
-
-    const tenMinutesAgo = new Date()
-    tenMinutesAgo.setMinutes(tenMinutesAgo.getMinutes() - 10)
-
-    const nodes = await getNodes(tenMinutesAgo)
-    await flushPromises()
-    expect(nodes.length).toBe(1)
-    expect(nodes[0].ws_url).toBe(null)
-  })
-
-  test('crawls and connection_health left join test', async () => {
-    const crawlsData: Node[] = data.crawls_and_connections_test.crawls as Node[]
-
-    const connectionHealthData: ConnectionHealth = {
-      ...data.crawls_and_connections_test.connection_health,
-      status_update_time: new Date(),
-    } as ConnectionHealth
-
-    crawlsData.forEach(async (row) => {
-      await query('crawls').insert({
-        ...row,
-        networks: 'main',
-        start: new Date(Date.now() - 5 * 60 * 1000),
-      })
-    })
-
-    await flushPromises()
-
-    await saveConnectionHealth(connectionHealthData)
-
-    await flushPromises()
-
-    const tenMinutesAgo = new Date()
-    tenMinutesAgo.setMinutes(tenMinutesAgo.getMinutes() - 10)
-
-    const nodes = await getNodes(tenMinutesAgo)
-    await flushPromises()
-    expect(nodes.length).toBe(2)
-
-    const node1 = nodes.find((node) => node.public_key === 'key-1')
-    const node2 = nodes.find((node) => node.public_key === 'key-2')
-    expect(node1?.ws_url).toBe(connectionHealthData.ws_url)
-    expect(node2?.ws_url).toBe(null)
-  })
-
-  test('findByPublicKey test', async () => {
-    const crawlsData: Node[] = data.crawls_only as Node[]
-
-    crawlsData.forEach(async (row) => {
-      await query('crawls').insert({
-        ...row,
-        networks: 'main',
-        start: new Date(Date.now() - 5 * 60 * 1000),
-      })
-    })
-
-    const connectionHealthData = data.connection_health_find_by_public_key as {
-      connection_health_rows: ConnectionHealth[]
-    }
-
-    connectionHealthData.connection_health_rows.forEach(async (row) => {
-      await saveConnectionHealth({ ...row, status_update_time: new Date() })
-    })
-
-    await flushPromises()
-
-    const result = await isNodeConnectedByPublicKey('key-2')
-    await flushPromises()
-    expect(result).toBe(true)
   })
 
   test('findByIp and findByWsUrl test', async () => {

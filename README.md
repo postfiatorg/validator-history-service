@@ -59,6 +59,7 @@ npm run startConnectionsDev
 | `MAINNET_P2P_ENTRY` | Network entry point for crawler | `rpc.devnet.postfiat.org` |
 | `RIPPLED_RPC_ADMIN` | Rippled admin RPC endpoint | `rpc.devnet.postfiat.org:5006` |
 | `NETWORK_ID` | Network identifier | `dev`, `test`, `main` |
+| `TRUSTED_WS_URLS` | Comma-separated WebSocket URLs of operator-run nodes that validations are accepted from, besides the entry node (optional) | `wss://ws-archive.testnet.postfiat.org` |
 | `MAXMIND_USER` | MaxMind account (optional) | - |
 | `MAXMIND_KEY` | MaxMind license key (optional) | - |
 

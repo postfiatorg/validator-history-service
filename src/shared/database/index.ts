@@ -7,7 +7,6 @@ import {
   DatabaseNetwork,
   AmendmentStatus,
   Ballot,
-  WsNode,
 } from '../types'
 import logger from '../utils/logger'
 
@@ -70,20 +69,6 @@ export async function saveNode(
     .onConflict('public_key')
     .merge(sanitizedMergeNode)
     .catch((err: Error) => log.error(err.message))
-}
-
-/**
- * Get the list of nodes to establish WebSocket connection.
- *
- * @param sinceStartDate -- Date instance from which to retrieve data.
- * @returns The list of nodes.
- */
-export async function getNodes(sinceStartDate: Date): Promise<WsNode[]> {
-  return query('crawls as c')
-    .leftJoin('connection_health as ch', 'c.public_key', 'ch.public_key')
-    .select('c.ip', 'ch.ws_url', 'c.networks', 'c.public_key', 'c.uptime')
-    .whereNotNull('c.ip')
-    .andWhere('c.start', '>', sinceStartDate)
 }
 
 /**

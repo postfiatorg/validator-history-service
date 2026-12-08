@@ -29,32 +29,6 @@ export async function saveConnectionHealth(
 }
 
 /**
- * Checks if a node is currently connected by its public key.
- *
- * @param public_key - The public key of the node.
- * @returns A boolean indicating whether the node is connected.
- */
-export async function isNodeConnectedByPublicKey(
-  public_key: string,
-): Promise<boolean> {
-  try {
-    const result = (await query('connection_health')
-      .select('ws_url')
-      .where({ public_key, connected: true })
-      .first()) as { ws_url: string } | undefined
-
-    return result !== undefined
-  } catch (err) {
-    log.error(
-      `DB error in isNodeConnectedByPublicKey for ${public_key}: ${
-        (err as Error).message
-      }`,
-    )
-    return false
-  }
-}
-
-/**
  * Checks if a node is currently connected by its IP address.
  *
  * @param ip - The IP address of the node.

@@ -31,4 +31,20 @@ describe('networks endpoint', () => {
 
     expect(res.send).toHaveBeenCalledWith(expectedResult)
   })
+
+  test('removes networks that are not configured when the database is initialized', async () => {
+    await query('networks').insert({
+      id: '1',
+      entry: 'unconfigured.example.com',
+      port: 443,
+      unls: '',
+    })
+
+    await initializeDatabase()
+
+    const entries = (await query('networks').select('entry')) as Array<{
+      entry: string
+    }>
+    expect(entries).toEqual(networks.map(({ entry }) => ({ entry })))
+  })
 })

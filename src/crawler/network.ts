@@ -58,6 +58,9 @@ function getAxiosInstance(): AxiosInstance {
 }
 
 const TIMEOUT = 6000
+// A /crawl response lists a node's peers and stays far below this size; a
+// larger body is not a peer list worth reading.
+const MAX_RESPONSE_BYTES = 1024 * 1024
 
 /**
  * Crawl endpoint at host:port/crawl.
@@ -71,7 +74,10 @@ async function crawlNode(
   port: number,
 ): Promise<Crawl | undefined> {
   return getAxiosInstance()
-    .get(`https://${host}:${port}/crawl`, { timeout: TIMEOUT })
+    .get(`https://${host}:${port}/crawl`, {
+      timeout: TIMEOUT,
+      maxContentLength: MAX_RESPONSE_BYTES,
+    })
     .then(async (response) => {
       const active_nodes = response.data?.overlay?.active
       const {

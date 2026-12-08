@@ -6,7 +6,19 @@ import { db, query } from './utils'
 
 const log = logger({ name: 'database-initialize' })
 
+// The configured networks are the only ones crawled and listened to, so rows
+// that are not in the configuration are removed on every start.
 async function seedNetworks(): Promise<void> {
+  await query('networks')
+    .whereNotIn(
+      'entry',
+      networks.map((network) => network.entry),
+    )
+    .delete()
+    .catch((err: Error) =>
+      log.error(`Error removing unconfigured networks: ${err.message}`),
+    )
+
   await Promise.all(
     networks.map(async (network) =>
       query('networks')

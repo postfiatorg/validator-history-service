@@ -1,10 +1,10 @@
 import moment, { Moment } from 'moment'
-import { encodeNodePublic } from 'ripple-address-codec'
+import { decodeNodePublic, encodeNodePublic } from 'ripple-address-codec'
 
 import { query, saveNode } from '../shared/database'
 import { Network } from '../shared/database/networks'
-import { Crawl } from '../shared/types'
-import { getIPv4Address } from '../shared/utils'
+import { Crawl, Node } from '../shared/types'
+import { getIPv4Address, isPublicIpAddress } from '../shared/utils'
 import logger from '../shared/utils/logger'
 
 import crawlNode from './network'
@@ -15,6 +15,10 @@ const DEFAULT_PORT = 51235
 const BASE58_MAX_LENGTH = 50
 
 const LEDGER_RANGE = 100000
+
+// Far above the size of any PostFiat network, so a node that reports an
+// endless peer list cannot make one crawl contact an unbounded number of hosts.
+const MAX_NODES_PER_CRAWL = 2000
 
 /**
  *
@@ -40,14 +44,48 @@ class Crawler {
   /**
    * Normalizes a public key to base58 form.
    *
-   * @param publicKey - Public key in base64 or base58.
-   * @returns Public key in base58 form.
+   * @param publicKey - Public key in base64 or base58, as reported by a node.
+   * @returns Public key in base58 form, or undefined if it is not a node public key.
    */
-  private static normalizePublicKey(publicKey: string): string {
-    if (publicKey.length > BASE58_MAX_LENGTH && publicKey.startsWith('n')) {
-      return publicKey
+  private static normalizePublicKey(publicKey: unknown): string | undefined {
+    if (typeof publicKey !== 'string') {
+      return undefined
     }
-    return encodeNodePublic(Buffer.from(publicKey, 'base64'))
+    try {
+      const base58PublicKey =
+        publicKey.length > BASE58_MAX_LENGTH && publicKey.startsWith('n')
+          ? publicKey
+          : encodeNodePublic(Buffer.from(publicKey, 'base64'))
+      decodeNodePublic(base58PublicKey)
+      return base58PublicKey
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Checks a peer taken from another node's /crawl response. That response is
+   * unverified, so a peer is only used when its key is a node public key and
+   * its address, if it has one, is a public IP address.
+   *
+   * @param peer - The peer as reported by the crawled node.
+   * @returns The peer with its public key in base58 form, or undefined if it must be ignored.
+   */
+  private static sanitizePeer(peer: Node): Node | undefined {
+    const publicKey = Crawler.normalizePublicKey(peer.public_key)
+    if (publicKey === undefined) {
+      return undefined
+    }
+    if (peer.ip == null) {
+      return { ...peer, public_key: publicKey }
+    }
+    if (
+      typeof peer.ip !== 'string' ||
+      !isPublicIpAddress(getIPv4Address(peer.ip))
+    ) {
+      return undefined
+    }
+    return { ...peer, public_key: publicKey }
   }
 
   /**
@@ -58,8 +96,8 @@ class Crawler {
    * @returns Whether the network is in a valid range.
    */
   private static ledgerInRange(
-    thisCompleteLedgers: string | undefined,
-    nodeCompleteLedgers: string | undefined,
+    thisCompleteLedgers: unknown,
+    nodeCompleteLedgers: unknown,
   ): boolean {
     const newestLedger = Crawler.getRecentLedger(thisCompleteLedgers)
     const nodeNewestLedger = Crawler.getRecentLedger(nodeCompleteLedgers)
@@ -80,28 +118,31 @@ class Crawler {
    * @param completeLedgers - The `complete_ledgers` value.
    * @returns The most recent ledger the node has seen.
    */
-  private static getRecentLedger(
-    completeLedgers: string | undefined,
-  ): string | undefined {
-    const splitLedgers = completeLedgers?.split('-')
-    if (splitLedgers != null) {
-      return splitLedgers[splitLedgers.length - 1]
+  private static getRecentLedger(completeLedgers: unknown): string | undefined {
+    if (typeof completeLedgers !== 'string') {
+      return undefined
     }
-    return undefined
+    const splitLedgers = completeLedgers.split('-')
+    return splitLedgers[splitLedgers.length - 1]
   }
 
   /**
    * Starts network crawl at entry point host:port/crawl.
    *
    * @param network - The network to crawl.
-   * @throws Exception if network entry undefined and not mainnet.
    */
   public async crawl(network: Network): Promise<void> {
     const port = network.port ?? DEFAULT_PORT
     log.info(`Starting crawl at ${network.entry}:${port}`)
 
-    await this.crawlEndpoint(network.entry, port, network.unls, port)
-    await this.saveConnections(network.id)
+    // A crawl processes unverified responses from other nodes. One that cannot
+    // be processed must fail this crawl only, not the process running it.
+    try {
+      await this.crawlEndpoint(network.entry, port, network.unls, port)
+      await this.saveConnections(network.id)
+    } catch (err: unknown) {
+      log.error(`Crawl starting at ${network.entry}:${port} failed`, err)
+    }
   }
 
   /**
@@ -181,6 +222,31 @@ class Crawler {
   }
 
   /**
+   * Decides whether a peer reported by a crawled node is processed in this crawl.
+   *
+   * @param thisNode - The crawled node that reported the peer.
+   * @param peer - The peer as reported by the crawled node.
+   * @returns The checked peer, or undefined if it must be skipped.
+   */
+  private acceptPeer(thisNode: Node, peer: Node): Node | undefined {
+    const node = Crawler.sanitizePeer(peer)
+
+    if (
+      node === undefined ||
+      !Crawler.ledgerInRange(thisNode.complete_ledgers, node.complete_ledgers)
+    ) {
+      return undefined
+    }
+
+    const isNewNode = !this.publicKeysSeen.has(node.public_key)
+    if (isNewNode && this.publicKeysSeen.size >= MAX_NODES_PER_CRAWL) {
+      return undefined
+    }
+
+    return node
+  }
+
+  /**
    * Crawls endpoint at host:port/crawl.
    *
    * @param host - Hostname or ip address of peer.
@@ -203,6 +269,10 @@ class Crawler {
 
     const { this_node, active_nodes } = nodes
 
+    if (Crawler.normalizePublicKey(this_node.public_key) === undefined) {
+      return
+    }
+
     const entryNode = {
       ...this_node,
       start: this.start.format(TIME_FORMAT),
@@ -211,15 +281,10 @@ class Crawler {
     // If we are saving the node outside of peer iterations, we do not want to force missing parameters to null
     const promises: Array<Promise<void>> = [saveNode(entryNode, false)]
 
-    for (const node of active_nodes) {
-      const normalizedPublicKey = Crawler.normalizePublicKey(node.public_key)
+    for (const peer of active_nodes) {
+      const node = this.acceptPeer(this_node, peer)
 
-      if (
-        !Crawler.ledgerInRange(
-          this_node.complete_ledgers,
-          node.complete_ledgers,
-        )
-      ) {
+      if (node === undefined) {
         continue
       }
 
@@ -228,31 +293,34 @@ class Crawler {
 
       this.updateConnections(
         this_node.public_key,
-        normalizedPublicKey,
+        node.public_key,
         node.type === 'in',
       )
 
-      if (this.publicKeysSeen.has(normalizedPublicKey)) {
+      if (this.publicKeysSeen.has(node.public_key)) {
         continue
       }
 
-      this.publicKeysSeen.add(normalizedPublicKey)
+      this.publicKeysSeen.add(node.public_key)
 
       if (!peerOnWrongPort) {
         const dbNode = {
           ...node,
-          public_key: normalizedPublicKey,
           start: this.start.format(TIME_FORMAT),
         }
         promises.push(saveNode(dbNode, true))
       }
 
-      if (node.ip === undefined || node.port === undefined || peerOnWrongPort) {
+      if (node.ip == null || node.port === undefined || peerOnWrongPort) {
         continue
       }
 
       const ip = getIPv4Address(node.ip)
-      promises.push(this.crawlEndpoint(ip, node.port, unls, networkPort))
+      promises.push(
+        this.crawlEndpoint(ip, node.port, unls, networkPort).catch(
+          (err: unknown) => log.error(`Crawl of peer ${ip} failed`, err),
+        ),
+      )
     }
 
     await Promise.all(promises)

@@ -64,13 +64,24 @@ const amendment_majority_threshold = parseFloat(
     String(MAINNET_MAJORITY_THRESHOLD),
 )
 
-const DEFAULT_MAX_WS_CONNECTIONS = 20
+const WS_PROTOCOLS = ['ws:', 'wss:']
 
-const max_ws_connections = parseInt(
-  getEnvironmentVariable(EnvironmentVariable.max_ws_connections) ??
-    String(DEFAULT_MAX_WS_CONNECTIONS),
-  10,
+// Comma-separated WebSocket URLs of nodes run by the operator of this service.
+// Together with the network entry node they are the only validation sources.
+const trusted_ws_urls = (
+  getEnvironmentVariable(EnvironmentVariable.trusted_ws_urls) ?? ''
 )
+  .split(',')
+  .map((url) => url.trim())
+  .filter((url) => url !== '')
+
+trusted_ws_urls.forEach((url) => {
+  if (!WS_PROTOCOLS.includes(new URL(url).protocol)) {
+    throw new Error(
+      `${EnvironmentVariable.trusted_ws_urls} accepts only ws:// and wss:// URLs, got ${url}`,
+    )
+  }
+})
 
 // An aggregated agreement score is flagged incomplete when fewer than this
 // fraction of the window's expected hourly buckets are present.
@@ -102,7 +113,7 @@ const config = {
   network_id,
   amendment_majority_time,
   amendment_majority_threshold,
-  max_ws_connections,
+  trusted_ws_urls,
   agreement_coverage_threshold,
   agreement_incomplete_share_threshold,
 }

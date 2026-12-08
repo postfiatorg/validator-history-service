@@ -12,7 +12,7 @@ const log = logger({ name: 'crawler-start' })
 const LOCATE_INTERVAL = 24 * 60 * 60 * 1000
 const CRAWL_INTERVAL = 2 * 60 * 1000
 
-async function crawl(): Promise<void> {
+async function crawlNetworks(): Promise<void> {
   const crawlers: Crawler[] = []
   const startCrawl = moment.utc()
   const promises = []
@@ -32,14 +32,16 @@ async function crawl(): Promise<void> {
   log.info(`Crawl took ${duration} seconds, ${peers} peers discovered`)
 }
 
-async function start(): Promise<void> {
-  await initializeDatabase()
-  await crawl()
-  void locate()
+// A failed crawl is logged and retried on the next interval. Letting it reject
+// would end the process, or on startup leave it running without its timers.
+async function crawl(): Promise<void> {
+  await crawlNetworks().catch((err: unknown) => log.error('Crawl failed', err))
 }
 
 async function main(): Promise<void> {
-  await start()
+  await initializeDatabase()
+  await crawl()
+  void locate()
 
   setInterval(() => {
     void crawl()
@@ -50,4 +52,9 @@ async function main(): Promise<void> {
   }, LOCATE_INTERVAL)
 }
 
-main().catch((err: Error) => log.error(`${err.message}`))
+// Without a database the crawler cannot work. Rethrowing ends the process, so
+// the container restart policy retries instead of an idle process staying up.
+main().catch((err: Error) => {
+  log.error(`${err.message}`)
+  throw err
+})

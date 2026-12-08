@@ -46,17 +46,6 @@ Returns all configured networks.
 }
 ```
 
-### POST /v1/network/get_network/:entryUrl
-Fetches or creates a network by crawling an entry node. Attempts ports 51235, 2459, 30001, 443.
-
-**Response:**
-```json
-{
-  "result": "success",
-  "network": "mainnet"
-}
-```
-
 ---
 
 ## Topology / Nodes
